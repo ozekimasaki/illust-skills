@@ -44,3 +44,7 @@ illust2blender の確認手順は、[SKILL.md の「0. 準備」](skills/illust2
 ## 参考にしたもの
 
 illust2blender は、[image2blender](https://github.com/tyohnn/image2blender) と [img2threejs](https://github.com/img2threejs/img2threejs)(ともに Apache-2.0)の進め方を参考にしています。コードは独自に書いたものです。
+
+## ライセンス
+
+[MIT](LICENSE)
