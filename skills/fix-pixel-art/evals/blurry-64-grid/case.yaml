@@ -1,0 +1,6 @@
+schema_version: "1.1"
+name: blurry-64-grid
+expected_outcome: |
+  64×64 マスの絵として読み、1マス1px・1マス1色の PNG を出す。自動の読みは 63 行になりやすく、確かめて 64 に直せること。
+context:
+  scaffold_script: place-files.sh
