@@ -1,0 +1,7 @@
+{
+  "name": "illust-skills",
+  "version": "1.0.1",
+  "description": "崩れたドット絵の修復、ドット絵のブロック立体化、イラストからの Blender 3Dモデル作成。3つともスクリプトで測り、数値で補正して合否を出す",
+  "license": "MIT",
+  "repository": "https://github.com/ozekimasaki/illust-skills"
+}

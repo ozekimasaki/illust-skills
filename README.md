@@ -12,14 +12,17 @@
 
 ## 入れ方
 
-使いたいスキルのフォルダを、エージェントのスキル置き場所にコピーします。Claude Code の例:
+リポジトリを1つ置き、各ツールのスキル置き場所からリンクします。
 
 ```bash
-mkdir -p ~/.claude/skills
-cp -R skills/* ~/.claude/skills/
+git clone https://github.com/ozekimasaki/illust-skills.git
+cd illust-skills
+./update.sh --link
 ```
 
-Codex は `~/.codex/skills/`、Qoder は `~/.qoder/skills/`、Antigravity CLI(agy)は `~/.gemini/config/skills/` です。
+Claude Code(`~/.claude/skills`)、Qoder(`~/.qoder/skills`)、Codex(`~/.codex/skills`)、Antigravity CLI(`~/.gemini/config/skills`)のうち、フォルダがあるものにつなぎます。リンクなので、`git pull` すればそのまま新しくなります。コピーで使うなら `skills/` の中のフォルダを置き場所へ写してください。
+
+リポジトリ全体は、3つのスキルが入った Claude のプラグイン(`illust-skills`)としても使えます。
 
 ## 必要なもの
 
@@ -45,7 +48,15 @@ python3 skills/fix-pixel-art/scripts/selftest.py
 python3 skills/pixel2voxel/scripts/selftest.py
 ```
 
-illust2blender の確認手順は、[SKILL.md の「0. 準備」](skills/illust2blender/SKILL.md)にあります。
+[uv](https://docs.astral.sh/uv/) があれば、`./update.sh --check` で3つまとめて確かめられます。illust2blender だけの確認手順は、[SKILL.md の「0. 準備」](skills/illust2blender/SKILL.md)にあります。
+
+## 直したものを公開する(管理者向け)
+
+```bash
+./update.sh "何を直したか"
+```
+
+テストと個人情報の検査に通ったときだけ、版を上げてプッシュし、リンクを張り直します。
 
 ## 参考にしたもの
 
