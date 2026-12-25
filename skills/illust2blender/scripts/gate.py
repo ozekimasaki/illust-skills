@@ -122,8 +122,9 @@ def flat(fr, objs, path, res=1000):
     look(fr, objs, fit=False); return shot(path, res)
 def blocks(a, b): n = len(a) // 4; return int((np.abs(a - b).max(2).reshape(n, 4, n, 4).mean((1, 3)) > 12).sum())
 
+ISLES = []     # 色の島の測定結果 (重なり, 色, どちらに無いか, x, z, 大きさ)。tune.py が使う
 def check_color(fr, objs, R, g):
-    n = [o.name for o in objs if not any(o.data.materials)]; R('材質なし', len(n), ', '.join(n)); res = len(g); s = max(fr.W, fr.H)
+    ISLES.clear(); n = [o.name for o in objs if not any(o.data.materials)]; R('材質なし', len(n), ', '.join(n)); res = len(g); s = max(fr.W, fr.H)
     i = np.clip(((np.arange(res) + .5) * s / res).astype(int), 0, s - 1); iy, ix = i - (s - fr.H) // 2, i - (s - fr.W) // 2     # イラストを同じ枠にそろえる
     ok = ((iy >= 0) & (iy < fr.H))[:, None] & ((ix >= 0) & (ix < fr.W)); yy, xx = np.clip(iy, 0, fr.H - 1)[:, None], np.clip(ix, 0, fr.W - 1)
     a, M = fr.flat()[yy, xx], (fr.mask & ~fr.lines())[yy, xx] & ok; E = (fr.skip | ndimage.binary_dilation(fr.lines(), iterations=2))[yy, xx] & ok; near = lambda im, h: np.abs(im[..., :3] - k.rgb(h)).max(2) <= 18; done = np.zeros_like(M); bad = []
@@ -136,7 +137,7 @@ def check_color(fr, objs, R, g):
             lab, n = ndimage.label(P); size = np.bincount(lab.ravel(), minlength=n + 1); hit = np.bincount(lab.ravel(), Q.ravel(), n + 1)
             for j in range(1, n + 1):
                 if size[j] >= .0004 * M.sum():
-                    y, x = ndimage.center_of_mass(lab == j); wx, wz = fr.world(x * s / res - (s - fr.W) / 2, y * s / res - (s - fr.H) / 2); bad.append((hit[j] / size[j], f'{h} が{t} (x={wx:.2f}, z={wz:.2f})'))
+                    y, x = ndimage.center_of_mass(lab == j); wx, wz = fr.world(x * s / res - (s - fr.W) / 2, y * s / res - (s - fr.H) / 2); bad.append((hit[j] / size[j], f'{h} が{t} (x={wx:.2f}, z={wz:.2f})')); ISLES.append((hit[j] / size[j], h, t, float(wx), float(wz), int(size[j])))
     if (done & M).sum() < .8 * M.sum(): raise RuntimeError('ぼかしの多い絵で、色の島に分けられない。目で見て判定する')
     bad.sort(); R('色の場所', bad[0][0], ' / '.join(f'{v:.2f} {n}' for v, n in bad[:5] if v < LIMITS['色の場所'][1]))
 

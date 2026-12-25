@@ -1,11 +1,12 @@
 """崩れたドット絵(AI生成・拡大縮小・JPEG劣化)を、1マス1色の本物のドット絵に直す。必要: numpy, pillow
   python3 dotfix.py 入力.png --out 出力フォルダ [--edits edits.json] [--pitch 9.3] [--cols 43 --rows 43] [--colors 16] [--bg auto]
 出力: sprite.png(1マス=1px) sprite_large.png(拡大) grid.png(元絵+格子線) cells.png(番号つき) compare.png(並べた図) report.json
-終了コード 0=格子がはっきりしている 2=格子が弱い・縦横が合わない(結果を信用せず grid.png を見る)"""
+終了コード 0=格子がはっきりしている 2=格子が弱い・数え方が決まらない・色の境目が消えた(表示に従って指定し直す)"""
 import argparse, json, os, sys
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont
 
+LOST = .002 # 色をまとめたときに消えてよい、離れた色の境目の割合
 WEAK = 3.   # 格子の強さの下限。selftest.py の偽物(写真風の絵)と本物の間に置いた値
 
 def lab(c):
@@ -76,6 +77,18 @@ def rivals(g, p, n, near=.06):
         if m != n and abs(m - n) <= 2 and trace(g, q)[1] > base * (1 - near): out.add(m)
     return sorted(out)
 
+def misfit(rgb, X, Y):
+    """マスの色で塗り直した絵と、元の絵との差の平均。格子が1本ずれると、またがったマスで増える"""
+    H, W = rgb.shape[:2]; C, _ = sample(rgb, X, Y); i, j = (np.clip(np.searchsorted(e, np.arange(n) + .5) - 1, 0, len(e) - 2) for e, n in ((X, W), (Y, H)))
+    return float(np.minimum(np.abs(C[j][:, i] - rgb).sum(2), 200).mean())
+def settle(rgb, g, L, axis, alt):
+    """数え方の候補を測り比べて決める。物差しは2つ: 塗り直しの差(小さいほどよい)と、一番弱い3本の線に境目がどれだけあるか(大きいほどよい)
+    戻り値 (選んだ線, 測った表, 2つの物差しが一致したか)"""
+    n = len(g) - 1; Q = {len(e) - 1: e for e in [lines(g, n / m, True) for m in alt] + [L[axis]]}; T = {}
+    for m, e in Q.items():
+        Z = list(L); Z[axis] = e; on = np.sort(np.interp(e[1:-1], np.arange(n + 1), smooth(g, .6))); T[m] = (round(misfit(rgb, *Z), 3), round(float(on[:3].mean() / g.mean()), 3))
+    a, b = min(T, key=lambda m: T[m][0]), max(T, key=lambda m: T[m][1]); return Q[a], T, a == b or len(T) == 1
+
 # ---------- 2. マスの色 ----------
 def cell_color(px):
     """マスの中で一番多い色。平均だと、にじんだ隣の色が混ざって絵に無い色になる"""
@@ -107,10 +120,22 @@ def reduce(C, tol, colors, rare=.25):
         r = row(i); D[i] = D[:, i] = r; redo = np.nonzero(live & ((near == i) | (near == j)))[0]; redo = np.r_[redo, i]; near[redo] = D[redo].argmin(1); low[redo] = D[redo, near[redo]]
         up = live & (r < low); near[up] = i; low[up] = r[up]
     return np.round(rgb[to[inv]]).reshape(C.shape), int(live.sum())
-def flood(C, tol):
+def lost(R, Q, A, far=15.):
+    """元は色の差が far 以上あったのに、まとめた後で同じ色になった隣どうしの割合。肌と背景が混ざる、などを見つける。戻り値 (割合, 場所)"""
+    L = lab(R); bad = []; tot = 0
+    for ax, d in ((0, (0, 1)), (1, (1, 0))):
+        s, t = (slice(None, -1), slice(None)) if ax == 0 else (slice(None), slice(None, -1)), (slice(1, None), slice(None)) if ax == 0 else (slice(None), slice(1, None)); m = A[s] & A[t] & (np.linalg.norm(L[s] - L[t], axis=2) >= far); tot += m.sum(); bad += [[int(i), int(j)] for j, i in np.argwhere(m & (Q[s] == Q[t]).all(2))]
+    return len(bad) / max(tot, 1), bad
+def shares(a, X, Y, S, i, j):
+    """マスの中の画素を、まわりと自分の色に振り分けた割合。大きい順に [色, 割合]"""
+    y0, x0 = max(0, j - 1), max(0, i - 1); N = S[y0:j + 2, x0:i + 2].reshape(-1, 4); P = np.unique(N[N[:, 3] > 0][:, :3], axis=0)
+    u, v = (max(int(e[k] + (e[k + 1] - e[k]) * .15), 0) for e, k in ((X, i), (Y, j))); q = a[v:max(v + 1, int(np.ceil(Y[j + 1] - (Y[j + 1] - Y[j]) * .15))), u:max(u + 1, int(np.ceil(X[i + 1] - (X[i + 1] - X[i]) * .15)))].reshape(-1, 3)
+    if not len(P) or not len(q): return []
+    c = np.bincount(np.linalg.norm(lab(q)[:, None] - lab(P)[None], axis=2).argmin(1), minlength=len(P)) / len(q); return [[hexof(P[k]), round(float(c[k]), 2)] for k in np.argsort(-c)[:3] if c[k] > 0]
+def flood(C, tol, pick=None):
     """外周とつながる、外周で一番多い色のマスを背景とみなす。無地の背景だけに使う"""
     L = lab(C); H, W = L.shape[:2]; B = [(j, i) for j in range(H) for i in range(W) if j in (0, H - 1) or i in (0, W - 1)]; u, c = np.unique(np.array([C[b] for b in B]), axis=0, return_counts=True)
-    m = np.linalg.norm(L - lab(u[c.argmax()]), axis=2) <= tol; out = np.zeros((H, W), bool); st = [b for b in B if m[b]]
+    m = np.min([np.linalg.norm(L - lab(q), axis=2) for q in (pick if pick else [u[c.argmax()]])], 0) <= tol; out = np.zeros((H, W), bool); st = [b for b in B if m[b]]
     while st:
         j, i = st.pop()
         if 0 <= j < H and 0 <= i < W and m[j, i] and not out[j, i]: out[j, i] = True; st += [(j + 1, i), (j - 1, i), (j, i + 1), (j, i - 1)]
@@ -166,10 +191,33 @@ def run(path, a):
         if want and len(e) - 1 != want: warn.append(f'{nm}が {want} の指定に対し {len(e) - 1} になった')
     on = [z - chance(v, p) for v, (p, z) in zip(g, f)]
     if sum(on) < WEAK: warn.append('格子が弱い。ドット絵でないか、間隔を間違えている')
-    alt = [[] if want or a.pitch else rivals(v, p, len(e) - 1) for v, (p, _), e, want in zip(g, f, (X, Y), (a.cols, a.rows))]
-    C, F = sample(np.dstack([rgb, al]), X, Y); alpha = C[..., 3] >= 128; R = C[..., :3]; n0 = len(np.unique(np.round(R[alpha]).astype(int), axis=0)); Q = R.copy(); Q[alpha], nc = (lambda r: (r[0][0], r[1]))(reduce(R[alpha][None], a.tol, a.colors))
+    alt = [[] if want or a.pitch else rivals(v, p, len(e) - 1) for v, (p, _), e, want in zip(g, f, (X, Y), (a.cols, a.rows))]; first = [len(X) - 1, len(Y) - 1]; judge = {}; L = [X, Y]
+    for ax, nm in enumerate('列行'):
+        if alt[ax]:
+            L[ax], T, sure = settle(rgb, g[ax], L, ax, alt[ax]); n = len(L[ax]) - 1; judge[nm] = dict(最初の読み=first[ax], 選んだ数=n, 決着=bool(sure), 測った値={str(m): dict(塗り直しの差=t[0], 弱い線の境目=t[1]) for m, t in T.items()}); alt[ax] = [] if sure else [m for m in T if m != n]
+    X, Y = L
+    C, F = sample(np.dstack([rgb, al]), X, Y); alpha = C[..., 3] >= 128; R = C[..., :3]; n0 = len(np.unique(np.round(R[alpha]).astype(int), axis=0)); tried = {}
+    def paint(num): Q = R.copy(); r, nc = reduce(R[alpha][None], a.tol, num); Q[alpha] = r[0]; return Q, lost(R, Q, alpha)
+    auto = a.colors == 'auto'; want = None if auto or not a.colors else int(a.colors); Q, (gone, where) = paint(want); steps = [m for m in (4, 6, 8, 10, 12, 16, 20, 24, 32, 40, 48, 64, 96, 128) if m > (want or 0)]
+    if auto or (want and gone > LOST):                                  # 境目が消えない、一番少ない色数を探す
+        for m in steps:
+            q = paint(m); tried[m] = round(q[1][0], 4)
+            if q[1][0] <= LOST:
+                if auto: Q, (gone, where) = q
+                else: warn.append(f'{want} 色では、離れた色の境目が {gone:.1%} 消える(基準 {LOST:.1%} 以下)。--colors {m} なら消えない')
+                break
     if a.bg == 'auto': alpha &= ~flood(Q, 8)
-    S = np.dstack([Q, alpha * 255.]); S[~alpha] = 0; bad = sorted(([int(i), int(j)] for j, i in np.argwhere((F < a.sure) & alpha)), key=lambda c: F[c[1], c[0]]); n = edit(S, json.load(open(a.edits))) if a.edits else 0
+    elif a.bg != 'keep': alpha &= ~flood(Q, a.bg_tol, [[int(h.strip().lstrip('#')[k:k + 2], 16) for k in (0, 2, 4)] for h in a.bg.split(',')])
+    S = np.dstack([Q, alpha * 255.]); S[~alpha] = 0; split = {}; bad = []
+    for j, i in np.argwhere((F < a.sure) & alpha):                      # 1色で占めないマスだけ、画素を色ごとに数え直す
+        q = shares(rgb, X, Y, S, i, j); lead = q[0][1] - (q[1][1] if len(q) > 1 else 0) if q else 0; own = hexof(S[j, i, :3])
+        if not q or lead < .15 or q[0][0] != own: bad.append([int(i), int(j)]); split[int(i), int(j)] = q
+    sure2 = int(((F < a.sure) & alpha).sum()) - len(bad); bad.sort(key=lambda c: F[c[1], c[0]]); dots = 0
+    if a.despeckle:                                                     # 上下左右斜めに同じ色が無い、はっきりしない1マスの点だけを、まわりの色にする
+        for j, i in np.argwhere(alpha & (F < a.despeckle)):
+            N = S[max(0, j - 1):j + 2, max(0, i - 1):i + 2].reshape(-1, 4); same = (N == S[j, i]).all(1).sum() - 1
+            if same == 0 and len(N) > 1: u, c = np.unique(N[~(N == S[j, i]).all(1)], axis=0, return_counts=True); S[j, i] = u[c.argmax()]; dots += 1
+    n = edit(S, json.load(open(a.edits))) if a.edits else 0
     os.makedirs(a.out, exist_ok=True); o = lambda n: os.path.join(a.out, n); k = a.scale or max(1, round(1024 / max(S.shape[:2]))); Image.fromarray(S.astype('uint8'), 'RGBA').save(o('sprite.png')); Image.fromarray(S.astype('uint8'), 'RGBA').resize((S.shape[1] * k, S.shape[0] * k), 0).save(o('sprite_large.png'))
     z = max(1, min(4, round(1400 / max(W, H)))); draw_grid(im, X, Y, z).save(o('grid.png')); draw_cells(S, bad).save(o('cells.png'))
     for ax, nm in enumerate(('choice_cols.png', 'choice_rows.png')):
@@ -179,15 +227,17 @@ def run(path, a):
             if c: c.save(o(nm))
     h = 800; l = im.convert('RGBA'); b = checker(*l.size); b.alpha_composite(l); l = b.convert('RGB').resize((round(W * h / H), h), 0 if H < h else 1); r = big(S, max(1, round(h / S.shape[0]))); r = r.resize((round(S.shape[1] * h / S.shape[0]), h), 0); c = Image.new('RGB', (l.width + r.width + 20, h), 'white'); c.paste(l, (0, 0)); c.paste(r, (l.width + 20, 0)); c.save(o('compare.png'))
     pal, cnt = np.unique(S[S[..., 3] > 0][:, :3].astype(int), axis=0, return_counts=True); q = np.argsort(-cnt)
-    rep = dict(列=len(X) - 1, 行=len(Y) - 1, 間隔=[round(float(np.diff(e).mean()), 2) for e in (X, Y)], 格子の強さ=round(sum(on), 1), 色数=[n0, len(pal)], 別の数え方=dict(列=alt[0], 行=alt[1]), 怪しいマス数=len(bad), 直したマス=n, 注意=warn, 色=[[hexof(pal[i]), int(cnt[i])] for i in q], 怪しいマス=[[i, j, round(float(F[j, i]), 2)] for i, j in bad], 縦線=[round(float(v), 1) for v in X], 横線=[round(float(v), 1) for v in Y])
+    rep = dict(列=len(X) - 1, 行=len(Y) - 1, 間隔=[round(float(np.diff(e).mean()), 2) for e in (X, Y)], 格子の強さ=round(sum(on), 1), 色数=[n0, len(pal)], 別の数え方=dict(列=alt[0], 行=alt[1]), 数え方の判定=judge, 消えた境目=round(gone, 4), 消えた場所=where[:40], 色数ごとの消えた境目=tried, 数え直して決まったマス=sure2, 怪しいマス数=len(bad), 消した点=dots, 直したマス=n, 注意=warn, 色=[[hexof(pal[i]), int(cnt[i])] for i in q], 怪しいマス=[[i, j, round(float(F[j, i]), 2), split[i, j]] for i, j in bad], 縦線=[round(float(v), 1) for v in X], 横線=[round(float(v), 1) for v in Y])
     json.dump(rep, open(o('report.json'), 'w'), ensure_ascii=False); return S, rep
 def parser():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter); p.add_argument('image'); p.add_argument('--out', required=True); p.add_argument('--pitch', type=float, help='1マスの画素数'); p.add_argument('--cols', type=int); p.add_argument('--rows', type=int); p.add_argument('--min-pitch', type=float, default=3.)
-    p.add_argument('--no-drift', action='store_true', help='線を等間隔のままにする'); p.add_argument('--colors', type=int, help='色数の上限'); p.add_argument('--tol', type=float, default=5., help='まとめる色の差(ΔE)。大きいほど色が減る'); p.add_argument('--sure', type=float, default=.6, help='1色で占める割合がこれ未満なら怪しいマス'); p.add_argument('--bg', choices=['keep', 'auto'], default='keep', help='auto=無地の背景を透明に'); p.add_argument('--edits'); p.add_argument('--scale', type=int); return p
+    p.add_argument('--no-drift', action='store_true', help='線を等間隔のままにする'); p.add_argument('--colors', help='色数の上限。auto=色の境目が消えない一番少ない数を探す'); p.add_argument('--despeckle', type=float, default=0, help='孤立した1マスの点のうち、1色で占める割合がこの値未満のものを消す(例 0.7)'); p.add_argument('--tol', type=float, default=5., help='まとめる色の差(ΔE)。大きいほど色が減る'); p.add_argument('--sure', type=float, default=.6, help='1色で占める割合がこれ未満なら怪しいマス'); p.add_argument('--bg', default='keep', help='auto=無地の背景を透明に。"#rrggbb,#rrggbb" で、外周からつながるその色を全部透明に'); p.add_argument('--bg-tol', type=float, default=6.); p.add_argument('--edits'); p.add_argument('--scale', type=int); return p
 if __name__ == '__main__':
     a = parser().parse_args(); S, r = run(a.image, a)
     for k in ('列', '行', '間隔', '格子の強さ', '色数', '怪しいマス数', '直したマス'): print(k, r[k])
-    for k, v in r['別の数え方'].items():
-        if v: print(f'確認: {k}は {r[k]} と読んだが {v} でも合う。{'choice_cols.png' if k == '列' else 'choice_rows.png'} で線が境目に乗る方を選び、--cols/--rows で指定する。それまで sprite.png は未完成')
+    print('消えた境目', r['消えた境目'], '(基準', LOST, '以下) / 数え直して決まったマス', r['数え直して決まったマス'])
+    for k, v in r['数え方の判定'].items():
+        print(f"{'補正' if v['選んだ数'] != v['最初の読み'] else '判定'}: {k} {v['最初の読み']} → {v['選んだ数']}", json.dumps(v['測った値'], ensure_ascii=False))
+        if not v['決着']: print(f"確認: {k}は2つの物差しが割れた。{'choice_cols.png' if k == '列' else 'choice_rows.png'} で線が境目に乗る方を選び、--cols/--rows で指定する。それまで sprite.png は未完成")
     for w in r['注意']: print('注意:', w)
-    print('次に見る:', os.path.join(a.out, 'grid.png'), 'と compare.png'); sys.exit(2 if r['注意'] else 0)
+    print('次に見る:', os.path.join(a.out, 'grid.png'), 'と compare.png'); sys.exit(2 if r['注意'] or any(r['別の数え方'].values()) else 0)

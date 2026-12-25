@@ -380,6 +380,23 @@ def sheet(files, out, cols=4, bg='#f2eeea', cell=600):
     for i, (t, p) in enumerate(files):
         a = Image.open(p).convert('RGBA'); f = cell / max(a.size); a = a.resize((round(a.width * f), round(a.height * f))); x, y = i % cols * cell, i // cols * (cell + 36); im.paste(a, (x, y + 36), a); d.text((x + 12, y + 8), t, fill='#333', font=ImageFont.load_default(20))
     im.save(out); return out
+def shift(o, d):
+    """部品を動かす。線状の部品が持つ端の位置も一緒に動かす"""
+    set_coords(o, coords(o) + np.asarray(d, float))
+    if 'line' in o: L = json.loads(o['line']); L['p'] = [[float(a + b) for a, b in zip(p, d)] for p in L['p']]; o['line'] = json.dumps(L)
+def apply_fix(fr, f):
+    """tune.py が見つけた補正を1つ当てる"""
+    O = bpy.data.objects; q = [O[n] for n in f.get('parts', []) if n in O]
+    if f['op'] == 'shift': [shift(o, f['by']) for o in q]
+    elif f['op'] == 'depth':                                            # 奥行きだけ伸び縮み
+        for o in q: v = coords(o); m = (v[:, 1].min() + v[:, 1].max()) / 2; v[:, 1] = m + (v[:, 1] - m) * f['by']; set_coords(o, v)
+    elif f['op'] == 'flip': [o.data.flip_normals() for o in q]
+    elif f['op'] == 'fit_front': fit_front(fr, q, iters=f.get('iters', 4))
+    elif f['op'] == 'exposure': bpy.context.scene.view_settings.exposure += f['by']
+    else: raise ValueError(f"知らない補正: {f['op']}")
+def apply_fixes(fr, path):
+    """build のスクリプトで save の直前に呼ぶ。tune.py の fixes.json をもう一度当てる"""
+    for f in json.load(open(path)): apply_fix(fr, f)
 def save(out, name, fr=None):
     """既存のファイルがあれば止まる。版は必ず新しいフォルダへ。fr を渡すと測り方の設定も残り、gate.py が使う。"""
     if fr: bpy.context.scene['i2b_frame'] = json.dumps(fr.args)

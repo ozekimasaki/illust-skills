@@ -20,7 +20,7 @@
 1. 部品を作ったら `join(a, b)` で「a は b に付いている」と宣言する。宣言していいのは、付いているべき所だけ。判定を通すために足さない。
 2. 前後の位置は `surface_y` で相手の面を測って決める。正面からは前後のずれが見えないので、目分量だと浮く。面が傾いていれば部品も傾ける。
 3. `compare` の赤(イラストだけ)と青(3D だけ)が細い線になるまで**寸法を直す**。その後で `fit_front` を1回。大きなずれを `fit_front` で寄せない。
-4. `python3 $SKILL/scripts/gate.py v1/model.blend character.png --out v1/gate --stage base`
+4. `python3 $SKILL/scripts/gate.py v1/model.blend character.png --out v1/gate --stage base`。不合格なら `tune.py --stage base` で、浮き・ずれ・裏返り・接地を測って直す
 5. 浮いた輪やとび道具、薄い紙や布、角ばった箱など、決まりの例外が正しい部品は `mark(o, 'free' / 'flat' / 'hard', 理由)` で宣言する(`slab` は自動で hard)。例外は判定に全部出て、レビューで理由を見る。
 
 ## 色と模様(`fit_front` の後)
